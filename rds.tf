@@ -81,7 +81,7 @@ resource "aws_db_instance" "admin_db" {
 
   # Free Tier 핵심
   engine         = "mysql"
-  engine_version = "8.0.36"
+  engine_version = "8.0"
   instance_class = "db.t3.micro"
 
   allocated_storage = 20
@@ -96,7 +96,7 @@ resource "aws_db_instance" "admin_db" {
   multi_az                = false
   deletion_protection     = false   # 실습용 (필요 시 true)
   skip_final_snapshot     = true
-  backup_retention_period = 7
+  backup_retention_period = 1
 
   vpc_security_group_ids = [aws_security_group.rds_sg.id]
   db_subnet_group_name  = aws_db_subnet_group.rds_subnet.name
