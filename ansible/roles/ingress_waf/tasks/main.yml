@@ -1,0 +1,104 @@
+# Nginx Ingress Controller + WAF (k3s 환경 / Helm 기반)
+# 실무에서는 AWS WAF를 사용하지만, 프리티어가 아닌 점 때문에 WAF 개념을 직접 이해하는 것에 초점을 두고 Ingress Controller + ModSecurity로 진행
+
+---
+
+# 1️⃣ Helm 존재 여부 체크
+- name: Check if helm exists
+  command: which helm
+  register: helm_check
+  ignore_errors: yes
+
+# 2️⃣ curl 설치 (Helm 공식 설치 스크립트용)
+- name: Ensure curl is installed
+  become: yes
+  dnf:
+    name: curl
+    state: present
+
+# 3️⃣ Helm 설치 (Amazon Linux 2023용 공식 스크립트)
+- name: Install Helm via official script if not present
+  become: yes
+  shell: |
+    curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+  args:
+    creates: /usr/local/bin/helm
+  when: helm_check.rc != 0
+
+# 4️⃣ ingress-nginx Helm repo 추가
+- name: Add ingress-nginx helm repo
+  command: >
+    helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
+  changed_when: false
+
+- name: Update helm repo
+  command: helm repo update
+  changed_when: false
+
+# 5️⃣ Nginx Ingress Controller + ModSecurity + CRS 설치
+- name: Install Nginx Ingress Controller with ModSecurity WAF
+  command: >
+    helm upgrade --install nginx-waf ingress-nginx/ingress-nginx
+    --namespace ingress-nginx
+    --create-namespace
+    --kubeconfig /etc/rancher/k3s/k3s.yaml
+    --set controller.config.enable-modsecurity=true
+    --set controller.config.enable-owasp-modsecurity-crs=true
+    --set controller.kind=Deployment
+    --set controller.service.type=NodePort
+    --set controller.admissionWebhooks.enabled=false
+  changed_when: false
+
+# 6️⃣ 컨트롤러 기동 대기
+- name: Wait for ingress controller to be ready
+  command: sleep 30
+  changed_when: false
+
+# 7️⃣ 테스트용 Self-Signed TLS Secret 생성
+- name: Create self-signed TLS secret for WAF test
+  shell: |
+    if [ ! -f /tmp/waf.key ]; then
+      openssl req -x509 -nodes -days 365 \
+        -newkey rsa:2048 \
+        -keyout /tmp/waf.key \
+        -out /tmp/waf.crt \
+        -subj "/CN=waf-test"
+    fi
+
+    kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml \
+      create secret tls waf-tls \
+      --cert=/tmp/waf.crt \
+      --key=/tmp/waf.key \
+      -n default \
+      --dry-run=client -o yaml | kubectl apply -f -
+  changed_when: false
+
+# 8️⃣ 모든 트래픽 WAF로 통과시키는 Catch-all Ingress
+- name: Deploy WAF catch-all ingress rule
+  shell: |
+    cat <<EOF | kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml apply -f -
+    apiVersion: networking.k8s.io/v1
+    kind: Ingress
+    metadata:
+      name: waf-gateway
+      annotations:
+        nginx.ingress.kubernetes.io/enable-modsecurity: "true"
+        nginx.ingress.kubernetes.io/enable-owasp-modsecurity-crs: "true"
+        nginx.ingress.kubernetes.io/modsecurity-snippet: |
+          SecRuleEngine On
+    spec:
+      ingressClassName: nginx
+      tls:
+      - secretName: waf-tls
+      rules:
+      - http:
+          paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: test-nginx
+                port:
+                  number: 80
+    EOF
+  changed_when: false
